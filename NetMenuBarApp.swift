@@ -97,8 +97,55 @@ final class AppState: ObservableObject {
 
 @main
 struct NetMenuBarApp: App {
+  private static let statusItemPositionKey = "NSStatusItem Preferred Position Item-0"
+
   @StateObject private var monitor = NetworkRateMonitor()
   @StateObject private var appState = AppState()
+  @StateObject private var updater = UpdateManager()
+
+  init() {
+    // Seed the preferred menu bar position to the far right (distance 0 from right edge)
+    // before MenuBarExtra creates its underlying NSStatusItem, while preserving any
+    // manual ⌘-drag position the user sets later.
+    if UserDefaults.standard.object(forKey: Self.statusItemPositionKey) == nil {
+      UserDefaults.standard.set(0.0, forKey: Self.statusItemPositionKey)
+    }
+  }
+
+  @ViewBuilder
+  private var updateMenuSection: some View {
+    switch updater.state {
+    case .available(let release):
+      Text("Update Available: v\(release.version.description)")
+      Button("Install & Relaunch") {
+        updater.installUpdate(release)
+      }
+      Button("View Release Notes") {
+        NSWorkspace.shared.open(release.htmlURL)
+      }
+    case .checking:
+      Text("Checking for updates…")
+    case .upToDate:
+      Text("Up to date (v\(updater.currentVersionString))")
+    case .downloading(let progress):
+      Text("Downloading update (\(Int(progress * 100))%)…")
+    case .verifying:
+      Text("Verifying update…")
+    case .installing:
+      Text("Installing & restarting…")
+    case .error(let message):
+      Text("Update error: \(message)")
+    case .idle:
+      EmptyView()
+    }
+
+    Button("Check for Updates…") {
+      updater.checkForUpdates(userInitiated: true)
+    }
+    .disabled(updater.state.isBusy)
+
+    Toggle("Automatically Check for Updates", isOn: $updater.automaticallyCheckForUpdates)
+  }
 
   var body: some Scene {
     MenuBarExtra {
@@ -123,6 +170,13 @@ struct NetMenuBarApp: App {
         }
 
         Divider()
+
+        updateMenuSection
+
+        Divider()
+
+        Text("Version \(updater.currentVersionString)")
+          .font(.caption)
 
         Button("Quit") {
           NSApplication.shared.terminate(nil)

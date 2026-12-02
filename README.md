@@ -16,7 +16,7 @@ A lightweight, high-performance macOS menu bar application that displays real-ti
 
 ### Option 1: Drag & Drop (Recommended)
 
-1. Download `NetworkMenuBar.dmg` from the latest [GitHub Releases](https://github.com/ryan/network-menu-bar/releases).
+1. Download `NetworkMenuBar.dmg` from the latest [GitHub Releases](https://github.com/ryan2445/network-menu-bar/releases).
 2. Double-click the DMG and drag **Network Menu Bar** into your **Applications** folder.
 3. Launch **Network Menu Bar** from Applications or Spotlight.
 
@@ -33,7 +33,7 @@ Requirements: macOS 14.0 or later with Swift / Xcode Command Line Tools installe
 
 ```bash
 # Clone the repository
-git clone https://github.com/ryan/network-menu-bar.git
+git clone https://github.com/ryan2445/network-menu-bar.git
 cd network-menu-bar
 
 # Build the release bundle
@@ -48,5 +48,11 @@ To also generate the distribution DMG and ZIP packages locally:
 ```bash
 ./build-app.sh --dmg 1.0.0
 ```
+
+## 🔄 Automatic Updates
+
+Network Menu Bar checks GitHub Releases automatically every 24 hours (configurable via **Automatically Check for Updates** in the menu bar dropdown) and can be checked manually anytime with **Check for Updates…**.
+
+When an update is available, clicking **Install & Relaunch** downloads the release archive, verifies its SHA-256 checksum against `checksums.txt`, validates the bundle signature and identifier, atomically replaces the installed app, and relaunches automatically.
 
 ---

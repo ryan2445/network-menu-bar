@@ -159,6 +159,153 @@ func testKernelInterfaceStats() {
   print("✓ 64-bit Kernel Interface Stats query passed (In: \(totals.inBytes), Out: \(totals.outBytes))")
 }
 
+// Test 4: SemanticVersion parsing & comparison
+func testSemanticVersion() {
+  let v10 = SemanticVersion("1.0")
+  let v100 = SemanticVersion("1.0.0")
+  let v101 = SemanticVersion("v1.0.1")
+  let v120 = SemanticVersion("1.2.0")
+  let v1100 = SemanticVersion("1.10.0")
+  let v200Beta = SemanticVersion("v2.0.0-beta.1")
+  let v200 = SemanticVersion("2.0.0")
+  let v200Build = SemanticVersion("2.0.0+20261201")
+
+  assert(v10 != nil && v100 != nil && v10 == v100, "1.0 should equal 1.0.0")
+  assert(v100! < v101!, "1.0.0 should be < 1.0.1")
+  assert(v120! < v1100!, "1.2.0 should be < 1.10.0")
+  assert(v200Beta! < v200!, "2.0.0-beta.1 should be < 2.0.0")
+  assert(v200! == v200Build!, "Build metadata should be ignored in equality")
+  assert(SemanticVersion("") == nil, "Empty string should fail")
+  assert(SemanticVersion("abc") == nil, "Non-numeric string should fail")
+  assert(SemanticVersion("1") == nil, "Single component should fail")
+  assert(SemanticVersion("1.2.3.4") == nil, "Four components should fail")
+  assert(SemanticVersion("1.2.3-") == nil, "Empty prerelease should fail")
+
+  print("✓ SemanticVersion tests passed")
+}
+
+// Test 5: GitHub Release JSON parsing & asset matching
+func testReleaseParsing() {
+  let json = """
+    {
+      "tag_name": "v1.2.0",
+      "html_url": "https://github.com/ryan2445/network-menu-bar/releases/tag/v1.2.0",
+      "body": "Bug fixes and auto-updates.",
+      "draft": false,
+      "assets": [
+        {
+          "name": "NetworkMenuBar-1.2.0.dmg",
+          "browser_download_url": "https://example.com/NetworkMenuBar-1.2.0.dmg"
+        },
+        {
+          "name": "NetworkMenuBar-1.2.0.zip",
+          "browser_download_url": "https://example.com/NetworkMenuBar-1.2.0.zip"
+        },
+        {
+          "name": "checksums.txt",
+          "browser_download_url": "https://example.com/checksums.txt"
+        }
+      ]
+    }
+    """
+
+  let release = try! UpdateManager.parseRelease(from: Data(json.utf8))
+  assert(release.version == SemanticVersion("1.2.0")!, "Expected version 1.2.0")
+  assert(release.zipAssetName == "NetworkMenuBar-1.2.0.zip", "Expected versioned ZIP asset")
+  assert(
+    release.checksumsDownloadURL.absoluteString == "https://example.com/checksums.txt",
+    "Expected checksums.txt URL"
+  )
+
+  // Missing checksums.txt should fail closed
+  let missingChecksumsJSON = """
+    {
+      "tag_name": "v1.2.0",
+      "html_url": "https://github.com/ryan2445/network-menu-bar/releases/tag/v1.2.0",
+      "body": "",
+      "draft": false,
+      "assets": [
+        {
+          "name": "NetworkMenuBar-1.2.0.zip",
+          "browser_download_url": "https://example.com/NetworkMenuBar-1.2.0.zip"
+        }
+      ]
+    }
+    """
+  do {
+    _ = try UpdateManager.parseRelease(from: Data(missingChecksumsJSON.utf8))
+    assertionFailure("Expected missingChecksumsAsset error")
+  } catch let err as UpdateError {
+    assert(err == .missingChecksumsAsset, "Unexpected error: \(err)")
+  } catch {
+    assertionFailure("Unexpected non-UpdateError: \(error)")
+  }
+
+  print("✓ Release JSON parsing tests passed")
+}
+
+// Test 6: Checksum parsing & SHA-256 verification
+func testChecksumVerification() {
+  let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent(
+    "nmb-checksum-test-\(UUID().uuidString).bin"
+  )
+  defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+  let sampleData = Data("network-menu-bar-update-payload".utf8)
+  try! sampleData.write(to: tmpFile)
+
+  let computedHash = try! UpdateManager.sha256Hex(of: tmpFile)
+  assert(computedHash.count == 64, "SHA-256 hex should be 64 characters")
+
+  let checksumsText = """
+    0000000000000000000000000000000000000000000000000000000000000000  NetworkMenuBar-1.2.0.dmg
+    \(computedHash)  NetworkMenuBar-1.2.0.zip
+    """
+
+  // Valid match
+  try! UpdateManager.verifyChecksum(
+    fileURL: tmpFile,
+    filename: "NetworkMenuBar-1.2.0.zip",
+    checksumsText: checksumsText
+  )
+
+  // Mismatch must throw
+  let badChecksums =
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  NetworkMenuBar-1.2.0.zip\n"
+  do {
+    try UpdateManager.verifyChecksum(
+      fileURL: tmpFile,
+      filename: "NetworkMenuBar-1.2.0.zip",
+      checksumsText: badChecksums
+    )
+    assertionFailure("Expected checksumMismatch error")
+  } catch let err as UpdateError {
+    if case .checksumMismatch = err {
+      // expected
+    } else {
+      assertionFailure("Expected checksumMismatch, got \(err)")
+    }
+  } catch {
+    assertionFailure("Unexpected error: \(error)")
+  }
+
+  // Missing entry must throw
+  do {
+    try UpdateManager.verifyChecksum(
+      fileURL: tmpFile,
+      filename: "NetworkMenuBar-9.9.9.zip",
+      checksumsText: checksumsText
+    )
+    assertionFailure("Expected checksumEntryNotFound error")
+  } catch let err as UpdateError {
+    assert(err == .checksumEntryNotFound("NetworkMenuBar-9.9.9.zip"), "Unexpected error: \(err)")
+  } catch {
+    assertionFailure("Unexpected error: \(error)")
+  }
+
+  print("✓ Checksum verification tests passed")
+}
+
 @main
 @MainActor
 struct TestRunner {
@@ -166,6 +313,9 @@ struct TestRunner {
     testScaling()
     testInterfaceFiltering()
     testKernelInterfaceStats()
+    testSemanticVersion()
+    testReleaseParsing()
+    testChecksumVerification()
     print("All unit tests passed successfully!")
   }
 }

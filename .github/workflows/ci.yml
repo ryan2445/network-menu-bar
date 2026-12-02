@@ -23,16 +23,18 @@ jobs:
         run: ./scripts/test.sh
 
       - name: Build App Bundle & DMG
-        run: ./build-app.sh --dmg test-build
+        run: ./build-app.sh --dmg 1.0.0-ci
 
-      - name: Verify Bundle Signature
+      - name: Verify Bundle Signature & Version
         run: |
           codesign --verify --deep --strict "Network Menu Bar.app"
           codesign -dvvv "Network Menu Bar.app"
+          BUNDLE_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "Network Menu Bar.app/Contents/Info.plist")
+          test "$BUNDLE_VER" = "1.0.0-ci"
 
       - name: Verify Distribution Artifacts
         run: |
-          test -f dist/NetworkMenuBar-test-build.dmg
-          test -f dist/NetworkMenuBar-test-build.zip
+          test -f dist/NetworkMenuBar-1.0.0-ci.dmg
+          test -f dist/NetworkMenuBar-1.0.0-ci.zip
           test -f dist/checksums.txt
           cd dist && shasum -a 256 -c checksums.txt

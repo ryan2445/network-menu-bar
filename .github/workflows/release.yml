@@ -47,6 +47,8 @@ jobs:
       - name: Verify Distribution Packages
         run: |
           codesign --verify --deep --strict "Network Menu Bar.app"
+          BUNDLE_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "Network Menu Bar.app/Contents/Info.plist")
+          test "$BUNDLE_VER" = "${{ steps.version.outputs.clean_version }}"
           cd dist
           shasum -a 256 -c checksums.txt
 
