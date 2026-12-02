@@ -97,12 +97,61 @@ public final class NetworkRateMonitor: ObservableObject {
   }
 
   /// Reads total network byte counters using 64-bit kernel statistics (NET_RT_IFLIST2).
-  /// Excludes loopback and down/inactive interfaces.
+  /// Only counts active physical Ethernet/Wi-Fi interfaces (`en*`) to avoid double-counting
+  /// VPN tunnels (`utun*`, `ipsec*`, `ppp*`, `tap*`), bridges, and virtual interfaces.
   public nonisolated static func readTotals() -> (inBytes: UInt64, outBytes: UInt64) {
     if let totals = readTotalsSysctl() {
       return totals
     }
     return readTotalsGetifaddrs()
+  }
+
+  /// Determines whether an interface should be included in aggregate throughput totals.
+  public nonisolated static func shouldCountInterface(
+    name: String,
+    flags: Int32,
+    interfaceType: UInt8
+  ) -> Bool {
+    let isUp = (flags & IFF_UP) != 0
+    let isRunning = (flags & IFF_RUNNING) != 0
+    let isLoopback = (flags & IFF_LOOPBACK) != 0
+    let isPointToPoint = (flags & IFF_POINTOPOINT) != 0
+    let isEthernet = interfaceType == UInt8(IFT_ETHER)
+
+    guard isUp && isRunning && !isLoopback && !isPointToPoint && isEthernet else {
+      return false
+    }
+
+    return isPhysicalHardwareName(name)
+  }
+
+  private nonisolated static func isPhysicalHardwareName(_ name: String) -> Bool {
+    guard name.hasPrefix("en"), name.count > 2 else { return false }
+    return name.dropFirst(2).allSatisfy { $0.isASCII && $0.isNumber }
+  }
+
+  private nonisolated static func interfaceName(
+    from cursor: UnsafeMutablePointer<UInt8>,
+    msg: if_msghdr2,
+    msgEnd: UnsafeMutablePointer<UInt8>
+  ) -> String? {
+    if (msg.ifm_addrs & RTA_IFP) != 0 {
+      let sdlPtr = cursor + MemoryLayout<if_msghdr2>.size
+      if sdlPtr + MemoryLayout<sockaddr_dl>.size <= msgEnd {
+        let sdl = sdlPtr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { $0.pointee }
+        let nameLen = Int(sdl.sdl_nlen)
+        if sdl.sdl_family == UInt8(AF_LINK),
+           nameLen > 0,
+           let nameOffset = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data),
+           sdlPtr + nameOffset + nameLen <= msgEnd {
+          let bytes = UnsafeBufferPointer(start: sdlPtr + nameOffset, count: nameLen)
+          return String(decoding: bytes, as: UTF8.self)
+        }
+      }
+    }
+
+    var nameBuf = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+    return if_indextoname(UInt32(msg.ifm_index), &nameBuf).map { String(cString: $0) }
   }
 
   private nonisolated static func readTotalsSysctl() -> (inBytes: UInt64, outBytes: UInt64)? {
@@ -124,29 +173,29 @@ public final class NetworkRateMonitor: ObservableObject {
     var cursor = buffer
     let end = buffer + len
 
-    while cursor < end {
+    while cursor + MemoryLayout<if_msghdr2>.size <= end {
       let msg = cursor.withMemoryRebound(to: if_msghdr2.self, capacity: 1) { $0.pointee }
-      guard msg.ifm_msglen > 0 else { break }
+      let msgLen = Int(msg.ifm_msglen)
+      guard msgLen > 0, cursor + msgLen <= end else { break }
 
-      if msg.ifm_type == RTM_IFINFO2 {
-        let flags = Int32(msg.ifm_flags)
-        let isUp = (flags & IFF_UP) != 0
-        let isRunning = (flags & IFF_RUNNING) != 0
-        let isLoopback = (flags & IFF_LOOPBACK) != 0
-
-        if isUp && isRunning && !isLoopback {
-          inBytes &+= msg.ifm_data.ifi_ibytes
-          outBytes &+= msg.ifm_data.ifi_obytes
-        }
+      if msg.ifm_type == RTM_IFINFO2,
+         let name = interfaceName(from: cursor, msg: msg, msgEnd: cursor + msgLen),
+         shouldCountInterface(
+           name: name,
+           flags: Int32(msg.ifm_flags),
+           interfaceType: msg.ifm_data.ifi_type
+         ) {
+        inBytes &+= msg.ifm_data.ifi_ibytes
+        outBytes &+= msg.ifm_data.ifi_obytes
       }
 
-      cursor += Int(msg.ifm_msglen)
+      cursor += msgLen
     }
 
     return (inBytes, outBytes)
   }
 
-  /// Fallback reader using getifaddrs, strictly filtering for AF_LINK interfaces.
+  /// Fallback reader using getifaddrs, strictly filtering for physical AF_LINK interfaces.
   private nonisolated static func readTotalsGetifaddrs() -> (inBytes: UInt64, outBytes: UInt64) {
     var interfaces: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&interfaces) == 0, let first = interfaces else {
@@ -161,14 +210,14 @@ public final class NetworkRateMonitor: ObservableObject {
     while let ptr = current {
       let interface = ptr.pointee
 
-      if let addr = interface.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK) {
+      if let addr = interface.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK),
+         let namePtr = interface.ifa_name,
+         let data = interface.ifa_data {
+        let name = String(cString: namePtr)
         let flags = Int32(interface.ifa_flags)
-        let isUp = (flags & IFF_UP) != 0
-        let isRunning = (flags & IFF_RUNNING) != 0
-        let isLoopback = (flags & IFF_LOOPBACK) != 0
+        let ifd = data.assumingMemoryBound(to: if_data.self).pointee
 
-        if isUp && isRunning && !isLoopback, let data = interface.ifa_data {
-          let ifd = data.assumingMemoryBound(to: if_data.self).pointee
+        if shouldCountInterface(name: name, flags: flags, interfaceType: ifd.ifi_type) {
           inBytes &+= UInt64(ifd.ifi_ibytes)
           outBytes &+= UInt64(ifd.ifi_obytes)
         }
